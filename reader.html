@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>시선 단어장</title>
+<style>
+  body{margin:0;background:#111;color:#eee;font-family:system-ui,sans-serif}
+  canvas{position:fixed;inset:0;pointer-events:none}
+  #panel{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;width:min(90vw,460px);z-index:5}
+  button{font:inherit;padding:10px 18px;border:0;border-radius:8px;background:#4f8cff;color:#fff;cursor:pointer}
+  #bar{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);display:none;gap:8px;z-index:5;white-space:nowrap}
+  .cal{position:fixed;width:30px;height:30px;padding:0;border-radius:50%;transform:translate(-50%,-50%);background:#e5484d;z-index:4}
+  #dot{position:fixed;left:0;top:0;width:24px;height:24px;margin:-12px;border-radius:50%;background:rgba(80,255,160,.7);pointer-events:none;display:none;z-index:6}
+  #panel{background:#1d1d22;padding:20px;border-radius:12px;max-height:90vh;overflow:auto}
+  textarea{width:100%;box-sizing:border-box;margin:4px 0 12px;font:inherit;font-size:14px}
+  label{display:block;text-align:left;font-size:14px}
+  #reader{display:none;max-width:900px;margin:0 auto;padding:60px 40px 50vh;font-size:30px;line-height:3;white-space:pre-wrap}
+  .w{display:inline-block;padding:0 6px;border-radius:6px}
+  .w.look{background:#33415c}
+  #pop{display:none;position:fixed;right:20px;bottom:80px;max-width:320px;padding:18px 22px;background:#fff;color:#111;border-radius:12px;z-index:7}
+  #pop b{font-size:34px;display:block}
+</style>
+</head>
+<body>
+<div id="reader"></div>
+<div id="pop"><b></b><span></span></div>
+<div id="dot"></div>
+<div id="panel">
+  <h2>시선 단어장</h2>
+  <div id="setup">
+    <label>강의자료 (붙여넣기)<textarea id="text" rows="6">아이트래킹은 사용자의 시선 위치를 측정하는 기술이다. 시선이 한 지점에 머무는 것을 응시라고 하고, 다른 지점으로 빠르게 이동하는 것을 도약이라고 한다. 사용성 평가에서는 응시 시간을 통해 사용자의 주의와 인지 부하를 추정한다.</textarea></label>
+    <label>단어 뜻 (선택, 한 줄에 "단어: 뜻")<textarea id="dict" rows="4">응시: 시선이 한 곳에 머무는 상태 (fixation)
+도약: 응시 사이의 빠른 눈 이동 (saccade)
+인지 부하: 정보를 처리할 때 드는 정신적 노력</textarea></label>
+    <label>머무는 시간 <select id="dwell"><option value="1000">1초</option><option value="1500" selected>1.5초</option><option value="2500">2.5초</option></select></label>
+  </div>
+  <p id="msg">영상은 이 브라우저 안에서만 처리됩니다.</p>
+  <button id="start">카메라로 시작</button>
+  <button id="mouse">마우스로 시험</button>
+</div>
+<div id="bar">
+  <button id="recal">다시 보정</button>
+  <button id="home">처음으로</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/webgazer@3.5.3/dist/webgazer.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let tracking = false, mouseMode = false, sx = null, sy = null;
+let words = [], dict = [], score = new Map(), last = 0, mx = null, my = null, shown = null, popTimer;
+
+function onGaze(data){
+  if (!data || !tracking) return;
+  sx = sx === null ? data.x : sx * 0.85 + data.x * 0.15;
+  sy = sy === null ? data.y : sy * 0.85 + data.y * 0.15;
+  $('dot').style.transform = `translate(${sx}px,${sy}px)`;
+  watch(sx, sy);
+}
+
+// 시선에서 가장 가까운 단어에 시간을 쌓고, 나머지는 서서히 줄임
+function watch(x, y){
+  const now = performance.now(), dt = Math.min(now - last, 100);
+  last = now;
+  let best = null, min = 50;
+  for (const el of words){
+    const r = el.getBoundingClientRect();
+    const d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+    if (d < min){ min = d; best = el; }
+    el.classList.remove('look');
+  }
+  for (const [el, t] of score) if (el !== best) score.set(el, Math.max(0, t - dt / 2));
+  if (shown && best !== shown) shown = null;
+  if (!best) return;
+  best.classList.add('look');
+  if (best === shown) return;
+  const t = (score.get(best) || 0) + dt;
+  score.set(best, t);
+  if (t >= Number($('dwell').value)){
+    shown = best;
+    score.clear();
+    popup(best.textContent);
+  }
+}
+
+function popup(raw){
+  const word = raw.replace(/^[^0-9A-Za-z가-힣]+|[^0-9A-Za-z가-힣]+$/g, '');
+  if (!word) return;
+  // 조사가 붙어도 찾을 수 있게 앞부분이 일치하는 항목을 사용
+  const hit = dict.find(([k]) => k.split(' ').some(part => word.startsWith(part)));
+  $('pop').querySelector('b').textContent = hit ? hit[0] : word;
+  $('pop').querySelector('span').textContent = hit ? hit[1] : '';
+  $('pop').style.display = 'block';
+  clearTimeout(popTimer);
+  popTimer = setTimeout(() => $('pop').style.display = 'none', 5000);
+}
+
+function render(){
+  dict = $('dict').value.split('\n').filter(l => l.includes(':'))
+    .map(l => [l.slice(0, l.indexOf(':')).trim(), l.slice(l.indexOf(':') + 1).trim()])
+    .filter(([k]) => k);
+  $('reader').textContent = '';
+  words = $('text').value.split(/(\s+)/).map(part => {
+    if (!part.trim()){ $('reader').append(part); return null; }
+    const el = document.createElement('span');
+    el.className = 'w';
+    el.textContent = part;
+    $('reader').append(el);
+    return el;
+  }).filter(Boolean);
+}
+
+// 마우스 모드: 멈춰 있어도 시간이 쌓이도록 주기적으로 판정
+addEventListener('mousemove', e => { mx = e.clientX; my = e.clientY; });
+setInterval(() => { if (mouseMode && tracking && mx !== null) watch(mx, my); }, 50);
+
+function calibrate(){
+  tracking = false; sx = sy = null;
+  webgazer.clearData();
+  $('dot').style.display = 'none';
+  $('bar').style.display = 'none';
+  $('reader').style.display = 'none';
+  $('pop').style.display = 'none';
+  score.clear();
+  $('panel').style.display = 'block';
+  $('setup').style.display = $('start').style.display = $('mouse').style.display = 'none';
+  $('msg').innerHTML = '빨간 점을 <b>바라보면서</b> 초록색이 될 때까지 5번씩 클릭하세요.<br>머리는 최대한 움직이지 마세요.';
+  // 가운데 점은 안내문과 겹치지 않도록 마지막에 표시
+  const points = [[8,10],[50,10],[92,10],[8,50],[92,50],[8,86],[50,86],[92,86],[50,50]];
+  let i = 0;
+  (function next(){
+    if (i === points.length) return finish();
+    if (i === 8) $('panel').style.display = 'none';
+    const [px, py] = points[i++];
+    const b = document.createElement('button');
+    b.className = 'cal';
+    b.style.left = px + 'vw';
+    b.style.top = py + 'vh';
+    b.setAttribute('aria-label', '보정 점');
+    let n = 0;
+    b.onclick = e => {
+      webgazer.recordScreenPosition(e.clientX, e.clientY, 'click');
+      b.style.background = `hsl(${++n * 28},75%,50%)`;
+      if (n === 5){ b.remove(); next(); }
+    };
+    document.body.appendChild(b);
+  })();
+}
+
+function finish(){
+  tracking = true;
+  $('panel').style.display = 'none';
+  render();
+  $('reader').style.display = 'block';
+  $('dot').style.display = mouseMode ? 'none' : 'block';
+  $('recal').style.display = mouseMode ? 'none' : '';
+  $('bar').style.display = 'flex';
+}
+
+$('start').onclick = async () => {
+  $('start').disabled = $('mouse').disabled = true;
+  $('msg').textContent = '카메라와 모델을 불러오는 중입니다...';
+  try {
+    if (!window.webgazer) throw new Error('라이브러리를 불러오지 못했습니다. 인터넷 연결을 확인하세요.');
+    // 카메라를 먼저 확인해서 실패 원인을 알려줌
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+      throw new Error('이 환경에서는 카메라를 쓸 수 없습니다. Chrome에서 localhost 또는 https 주소로 열어주세요.');
+    try {
+      const test = await navigator.mediaDevices.getUserMedia({ video: true });
+      test.getTracks().forEach(t => t.stop());
+    } catch (e) {
+      const why = {
+        NotAllowedError: '카메라 권한이 차단되었습니다. 브라우저와 운영체제 설정에서 허용해 주세요.',
+        NotFoundError: '연결된 카메라를 찾을 수 없습니다.',
+        NotReadableError: '카메라를 열 수 없습니다. 카메라를 사용 중인 다른 앱(Zoom 등)을 종료해 주세요.'
+      };
+      throw new Error((why[e.name] || e.message) + ' (' + e.name + ')');
+    }
+    webgazer.params.faceMeshSolutionPath = 'https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619';
+    webgazer.saveDataAcrossSessions(false);
+    webgazer.setGazeListener(onGaze);
+    await webgazer.begin();
+    webgazer.removeMouseEventListeners(); // 보정 클릭만 학습
+    webgazer.showPredictionPoints(false);
+    calibrate();
+  } catch (err) {
+    $('msg').textContent = '시작할 수 없습니다: ' + err.message;
+    $('start').disabled = $('mouse').disabled = false;
+  }
+};
+
+$('mouse').onclick = () => { mouseMode = true; score.clear(); finish(); };
+$('recal').onclick = calibrate;
+$('home').onclick = () => location.reload();
+</script>
+</body>
+</html>

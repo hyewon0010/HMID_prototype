@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>간단 아이트래킹</title>
+<style>
+  body{margin:0;height:100vh;overflow:hidden;background:#111;color:#eee;font-family:system-ui,sans-serif}
+  canvas{position:fixed;inset:0;pointer-events:none}
+  #panel{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;width:min(90vw,460px);z-index:5}
+  button{font:inherit;padding:10px 18px;border:0;border-radius:8px;background:#4f8cff;color:#fff;cursor:pointer}
+  #bar{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);display:none;gap:8px;z-index:5;white-space:nowrap}
+  .cal{position:fixed;width:30px;height:30px;padding:0;border-radius:50%;transform:translate(-50%,-50%);background:#e5484d;z-index:4}
+  #dot{position:fixed;left:0;top:0;width:24px;height:24px;margin:-12px;border-radius:50%;background:rgba(80,255,160,.7);pointer-events:none;display:none;z-index:6}
+</style>
+</head>
+<body>
+<canvas id="heat"></canvas>
+<div id="dot"></div>
+<div id="panel">
+  <h1>간단 아이트래킹</h1>
+  <p id="msg">웹캠으로 시선 위치를 추정합니다.<br>영상은 이 브라우저 안에서만 처리됩니다.</p>
+  <button id="start">시작하기</button>
+</div>
+<div id="bar">
+  <button id="toggle">히트맵 켜기</button>
+  <button id="clear">히트맵 지우기</button>
+  <button id="recal">다시 보정</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/webgazer@3.5.3/dist/webgazer.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const canvas = $('heat'), ctx = canvas.getContext('2d');
+let tracking = false, heatOn = false, sx = null, sy = null;
+
+function resize(){ canvas.width = innerWidth; canvas.height = innerHeight; }
+addEventListener('resize', resize); resize();
+
+function onGaze(data){
+  if (!data || !tracking) return;
+  // 떨림을 줄이기 위한 평활화
+  sx = sx === null ? data.x : sx * 0.8 + data.x * 0.2;
+  sy = sy === null ? data.y : sy * 0.8 + data.y * 0.2;
+  $('dot').style.transform = `translate(${sx}px,${sy}px)`;
+  if (heatOn){
+    const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, 50);
+    g.addColorStop(0, 'rgba(255,80,0,0.06)');
+    g.addColorStop(1, 'rgba(255,80,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(sx - 50, sy - 50, 100, 100);
+  }
+}
+
+function calibrate(){
+  tracking = false; sx = sy = null;
+  webgazer.clearData();
+  $('dot').style.display = 'none';
+  $('bar').style.display = 'none';
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  $('panel').style.display = 'block';
+  $('start').style.display = 'none';
+  $('msg').innerHTML = '빨간 점을 <b>바라보면서</b> 초록색이 될 때까지 5번씩 클릭하세요.<br>머리는 최대한 움직이지 마세요.';
+  // 가운데 점은 안내문과 겹치지 않도록 마지막에 표시
+  const points = [[8,10],[50,10],[92,10],[8,50],[92,50],[8,86],[50,86],[92,86],[50,50]];
+  let i = 0;
+  (function next(){
+    if (i === points.length) return finish();
+    if (i === 8) $('panel').style.display = 'none';
+    const [px, py] = points[i++];
+    const b = document.createElement('button');
+    b.className = 'cal';
+    b.style.left = px + 'vw';
+    b.style.top = py + 'vh';
+    b.setAttribute('aria-label', '보정 점');
+    let n = 0;
+    b.onclick = e => {
+      webgazer.recordScreenPosition(e.clientX, e.clientY, 'click');
+      b.style.background = `hsl(${++n * 28},75%,50%)`;
+      if (n === 5){ b.remove(); next(); }
+    };
+    document.body.appendChild(b);
+  })();
+}
+
+function finish(){
+  tracking = true;
+  $('panel').style.display = 'none';
+  $('dot').style.display = 'block';
+  $('bar').style.display = 'flex';
+}
+
+$('start').onclick = async () => {
+  $('start').disabled = true;
+  $('msg').textContent = '카메라와 모델을 불러오는 중입니다...';
+  try {
+    if (!window.webgazer) throw new Error('라이브러리를 불러오지 못했습니다. 인터넷 연결을 확인하세요.');
+    // 카메라를 먼저 확인해서 실패 원인을 알려줌
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+      throw new Error('이 환경에서는 카메라를 쓸 수 없습니다. Chrome에서 localhost 또는 https 주소로 열어주세요.');
+    try {
+      const test = await navigator.mediaDevices.getUserMedia({ video: true });
+      test.getTracks().forEach(t => t.stop());
+    } catch (e) {
+      const why = {
+        NotAllowedError: '카메라 권한이 차단되었습니다. 브라우저와 운영체제 설정에서 허용해 주세요.',
+        NotFoundError: '연결된 카메라를 찾을 수 없습니다.',
+        NotReadableError: '카메라를 열 수 없습니다. 카메라를 사용 중인 다른 앱(Zoom 등)을 종료해 주세요.'
+      };
+      throw new Error((why[e.name] || e.message) + ' (' + e.name + ')');
+    }
+    webgazer.params.faceMeshSolutionPath = 'https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619';
+    webgazer.saveDataAcrossSessions(false);
+    webgazer.setGazeListener(onGaze);
+    await webgazer.begin();
+    webgazer.removeMouseEventListeners(); // 보정 클릭만 학습
+    webgazer.showPredictionPoints(false);
+    calibrate();
+  } catch (err) {
+    $('msg').textContent = '시작할 수 없습니다: ' + err.message;
+    $('start').disabled = false;
+  }
+};
+
+$('toggle').onclick = () => {
+  heatOn = !heatOn;
+  $('toggle').textContent = heatOn ? '히트맵 끄기' : '히트맵 켜기';
+};
+$('clear').onclick = () => ctx.clearRect(0, 0, canvas.width, canvas.height);
+$('recal').onclick = calibrate;
+</script>
+</body>
+</html>
