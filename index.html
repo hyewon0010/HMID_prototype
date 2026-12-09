@@ -329,7 +329,7 @@ function localize(node){
 function setLang(value){
   lang = value;
   document.documentElement.lang = value;
-  document.title = t('서비스명 - 회의');
+  document.title = t('Contacter - 회의');
   localize(document.body);
 }
 new MutationObserver(list => list.forEach(m => m.addedNodes.forEach(localize))).observe(document.body, { childList: true, subtree: true });
